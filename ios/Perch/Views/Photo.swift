@@ -3,7 +3,7 @@ import SwiftUI
 /// A photo from the feeder. It fills whatever frame it is given.
 struct Photo: View {
     let path: String
-    var onLoad: (CGSize) -> Void = { _ in }
+    var onLoad: (UIImage) -> Void = { _ in }
     @Environment(Journal.self) private var journal
     @State private var image: UIImage?
     @State private var failed = false
@@ -28,14 +28,14 @@ struct Photo: View {
             .task(id: path) {
                 if let cached = PhotoStore.shared.cached(path) {
                     image = cached
-                    onLoad(cached.size)
+                    onLoad(cached)
                     return
                 }
                 do {
                     let loaded = try await PhotoStore.shared.load(path, from: journal.server)
                     withAnimation(.easeOut(duration: 0.2)) { image = loaded }
                     failed = loaded == nil
-                    if let loaded { onLoad(loaded.size) }
+                    if let loaded { onLoad(loaded) }
                 } catch {
                     failed = !Task.isCancelled
                 }
@@ -46,11 +46,13 @@ struct Photo: View {
 /// A photo shown whole, in its own shape.
 struct WholePhoto: View {
     let path: String
+    var onLoad: (UIImage) -> Void = { _ in }
     @State private var ratio: CGFloat = 16 / 9
 
     var body: some View {
-        Photo(path: path) { size in
-            if size.height > 0 { ratio = size.width / size.height }
+        Photo(path: path) { image in
+            if image.size.height > 0 { ratio = image.size.width / image.size.height }
+            onLoad(image)
         }
         .aspectRatio(ratio, contentMode: .fit)
     }

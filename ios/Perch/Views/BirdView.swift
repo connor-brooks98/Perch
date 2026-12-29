@@ -6,6 +6,7 @@ struct BirdView: View {
     let name: String
     @Environment(Journal.self) private var journal
     @State private var pager = VisitPager()
+    @State private var visitCount = 0
 
     var body: some View {
         Screen(load: load) { bird in
@@ -20,7 +21,7 @@ struct BirdView: View {
                         Text("Visits")
                             .font(.title2.bold())
                             .accessibilityAddTraits(.isHeader)
-                        VisitGrid(pager: pager, columns: 3, fetch: fetch)
+                        VisitGrid(pager: pager, columns: 3, fetch: fetch) { $0.speciesKey == key }
                     }
                 }
                 .padding()
@@ -37,7 +38,9 @@ struct BirdView: View {
             try await Task.sleep(for: .seconds(1.5))
             bird = try await journal.bird(key: key)
         }
-        if pager.visits.first?.id != bird.gallery.first?.id {
+        // Coming back from a visit keeps your place unless the album changed.
+        if visitCount != bird.visits || pager.visits.first?.id != bird.gallery.first?.id {
+            visitCount = bird.visits
             pager.start(with: page(bird))
         }
         return bird

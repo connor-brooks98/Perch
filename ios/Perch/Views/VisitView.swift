@@ -7,12 +7,13 @@ struct VisitView: View {
     @State private var choosingBird = false
     @State private var confirmingNotABird = false
     @State private var failure: String?
+    @State private var image: UIImage?
 
     var body: some View {
         let visit = journal.latest(visit)
         List {
             Section {
-                WholePhoto(path: visit.photo)
+                WholePhoto(path: visit.photo) { image = $0 }
                     .listRowInsets(EdgeInsets())
                     .accessibilityLabel("Photo of \(visit.name)")
             }
@@ -52,7 +53,7 @@ struct VisitView: View {
         .navigationTitle(visit.excluded ? "Not a Bird" : visit.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let image = PhotoStore.shared.cached(visit.photo) {
+            if let image {
                 let photo = Image(uiImage: image)
                 ShareLink(item: photo, preview: SharePreview(visit.name, image: photo))
             }
