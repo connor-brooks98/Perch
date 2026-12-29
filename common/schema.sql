@@ -52,6 +52,19 @@ CREATE TABLE IF NOT EXISTS detection_annotations (
 );
 CREATE INDEX IF NOT EXISTS idx_annotations_favorite ON detection_annotations(favorite);
 
+-- Every visit with the family's corrections applied. The journal reads this
+-- instead of detections, so an edit shows up everywhere at once.
+CREATE VIEW IF NOT EXISTS journal_visits AS
+SELECT d.*,
+       COALESCE(NULLIF(a.corrected_common_name, ''), d.common_name) AS effective_common,
+       CASE WHEN a.corrected_common_name IS NOT NULL
+            THEN NULLIF(a.corrected_scientific, '') ELSE d.scientific
+       END AS effective_scientific,
+       COALESCE(a.favorite, 0) AS favorite,
+       COALESCE(a.excluded, 0) AS excluded,
+       a.corrected_common_name IS NOT NULL AS corrected
+FROM detections d LEFT JOIN detection_annotations a ON a.detection_id = d.id;
+
 CREATE TABLE IF NOT EXISTS species_journal_state (
     species_key TEXT PRIMARY KEY,
     opened_at TEXT NOT NULL

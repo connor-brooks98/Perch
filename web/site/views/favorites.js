@@ -1,11 +1,4 @@
-import {visitCard} from "../components.js";
-
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
+import {element, visitCard} from "../components.js";
 
 function emptyAlbum() {
   return element("p", "empty-postcard", "Favorite visits will gather here.");

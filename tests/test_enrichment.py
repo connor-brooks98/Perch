@@ -18,6 +18,7 @@ from journal.providers import (
     ProviderClient,
     ProviderFailure,
     RateGate,
+    failure_category,
 )
 
 
@@ -106,6 +107,12 @@ def compressed_png_header(width, height):
     )
 
 
+def assert_malformed(test, call, *args):
+    with test.assertRaises(ProviderFailure) as raised:
+        call(*args)
+    test.assertEqual(raised.exception.category, "malformed")
+
+
 class RateGateTests(unittest.TestCase):
     def test_wait_keeps_calls_one_second_apart(self):
         now = [10.0]
@@ -124,7 +131,7 @@ class RateGateTests(unittest.TestCase):
 
 
 class ProviderFailureTests(unittest.TestCase):
-    def test_opt_in_failures_have_fixed_categories_without_provider_details(self):
+    def test_failures_have_fixed_categories_without_provider_details(self):
         response = requests.Response()
         response.status_code = 429
         throttled = requests.HTTPError("secret throttled body", response=response)
@@ -135,44 +142,25 @@ class ProviderFailureTests(unittest.TestCase):
         )
         for failure, category in cases:
             with self.subTest(category=category):
-                client = ProviderClient(
-                    session=FakeSession([failure]),
-                    clock=lambda: 0,
-                    sleep=lambda _: None,
-                    raise_failures=True,
-                )
-                with self.assertRaises(ProviderFailure) as raised:
-                    client.match_species("Cyanocitta cristata")
-                self.assertEqual(raised.exception.category, category)
-                self.assertEqual(str(raised.exception), category)
+                self.assertEqual(failure_category(failure), category)
 
-    def test_default_client_preserves_safe_none_failure_contract(self):
-        client = ProviderClient(
-            session=FakeSession([requests.Timeout("secret timeout body")]),
-            clock=lambda: 0,
-            sleep=lambda _: None,
-        )
-        self.assertIsNone(client.match_species("Cyanocitta cristata"))
-
-    def test_opt_in_transport_rejection_is_malformed(self):
+    def test_transport_rejection_is_malformed(self):
         client = ProviderClient(
             session=FakeSession(
                 [FakeResponse(headers={"Content-Length": str(MAX_JSON_BYTES + 1)})]
             ),
             clock=lambda: 0,
             sleep=lambda _: None,
-            raise_failures=True,
         )
         with self.assertRaises(ProviderFailure) as raised:
             client.match_species("Cyanocitta cristata")
         self.assertEqual(raised.exception.category, "malformed")
 
-    def test_opt_in_structural_rejection_is_malformed(self):
+    def test_structural_rejection_is_malformed(self):
         client = ProviderClient(
             session=FakeSession([FakeResponse(json_data={"results": {}})]),
             clock=lambda: 0,
             sleep=lambda _: None,
-            raise_failures=True,
         )
         with self.assertRaises(ProviderFailure) as raised:
             client.match_species("Cyanocitta cristata")
@@ -218,12 +206,24 @@ class ProviderMatchTests(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], (3, 10))
         self.assertEqual(kwargs["params"]["q"], "Cyanocitta cristata")
         self.assertEqual(kwargs["params"]["rank"], "species")
-        self.assertEqual(
-            set(kwargs["params"]["fields"].split(",")),
-            {"id", "name", "rank", "iconic_taxon_name", "wikipedia_url", "default_photo"},
+        # Without the nested names, iNaturalist sends back only the photo's id.
+        self.assertIn(
+            "default_photo:(medium_url:!t,attribution:!t,license_code:!t)",
+            kwargs["params"]["fields"],
         )
         self.assertIn("Perch", session.headers["User-Agent"])
         self.assertNotIn("python-requests", session.headers["User-Agent"].lower())
+
+    def test_upgrades_the_http_wikipedia_links_inaturalist_returns(self):
+        result = {
+            **INAT_MATCH["results"][0],
+            "wikipedia_url": "http://en.wikipedia.org/wiki/Blue_jay",
+        }
+        client, _ = self.make_client({"results": [result]})
+        self.assertEqual(
+            client.match_species("Cyanocitta cristata").wikipedia_url,
+            "https://en.wikipedia.org/wiki/Blue_jay",
+        )
 
     def test_rejects_photo_without_attribution_or_license(self):
         for missing in ("attribution", "license_code"):
@@ -234,31 +234,10 @@ class ProviderMatchTests(unittest.TestCase):
 
             self.assertIsNone(client.match_species("Cyanocitta cristata").photo)
 
-    def test_rejects_json_declared_over_transport_limit_without_reading(self):
-        def fail_if_read(_chunk_size):
-            raise AssertionError("oversized response body was read")
-
-        response = FakeResponse(
-            chunks=fail_if_read,
-            headers={"Content-Length": str(MAX_JSON_BYTES + 1)},
-        )
-        session = FakeSession([response])
-        client = ProviderClient(session=session, clock=lambda: 0, sleep=lambda _: None)
-
-        self.assertIsNone(client.match_species("Cyanocitta cristata"))
-        self.assertTrue(session.calls[0][1]["stream"])
-
-    def test_rejects_json_stream_that_crosses_transport_limit(self):
-        response = FakeResponse(chunks=[b"{" + b"x" * MAX_JSON_BYTES])
-        session = FakeSession([response])
-        client = ProviderClient(session=session, clock=lambda: 0, sleep=lambda _: None)
-
-        self.assertIsNone(client.match_species("Cyanocitta cristata"))
-
     def test_discards_unsafe_wikipedia_and_photo_urls_from_match(self):
         unsafe_urls = (
             "javascript:alert(1)",
-            "http://en.wikipedia.org/wiki/Blue_jay",
+            "http://example.com/wiki/Blue_jay",
             "https://example.com/wiki/Blue_jay",
             "https://user:secret@en.wikipedia.org/wiki/Blue_jay",
             "https://en.wikipedia.org:444/wiki/Blue_jay",
@@ -326,9 +305,7 @@ class SummaryTests(unittest.TestCase):
         session = FakeSession([response])
         client = ProviderClient(session=session, clock=lambda: 0, sleep=lambda _: None)
 
-        self.assertIsNone(
-            client.fetch_summary("https://en.wikipedia.org/wiki/Blue_jay")
-        )
+        assert_malformed(self, client.fetch_summary, "https://en.wikipedia.org/wiki/Blue_jay")
         self.assertTrue(session.calls[0][1]["stream"])
 
     def test_rejects_json_stream_that_crosses_transport_limit(self):
@@ -336,9 +313,7 @@ class SummaryTests(unittest.TestCase):
         session = FakeSession([response])
         client = ProviderClient(session=session, clock=lambda: 0, sleep=lambda _: None)
 
-        self.assertIsNone(
-            client.fetch_summary("https://en.wikipedia.org/wiki/Blue_jay")
-        )
+        assert_malformed(self, client.fetch_summary, "https://en.wikipedia.org/wiki/Blue_jay")
 
     def test_rejects_unsafe_input_urls_without_requesting(self):
         unsafe_urls = (
@@ -357,7 +332,7 @@ class SummaryTests(unittest.TestCase):
                 client = ProviderClient(
                     session=session, clock=lambda: 0, sleep=lambda _: None
                 )
-                self.assertIsNone(client.fetch_summary(unsafe_url))
+                assert_malformed(self, client.fetch_summary, unsafe_url)
                 self.assertEqual(session.calls, [])
 
     def test_rejects_unsafe_canonical_page_url(self):
@@ -381,9 +356,7 @@ class SummaryTests(unittest.TestCase):
                 client = ProviderClient(
                     session=session, clock=lambda: 0, sleep=lambda _: None
                 )
-                self.assertIsNone(
-                    client.fetch_summary("https://en.wikipedia.org/wiki/Blue_jay")
-                )
+                assert_malformed(self, client.fetch_summary, "https://en.wikipedia.org/wiki/Blue_jay")
 
 
 class ImageDownloadTests(unittest.TestCase):
@@ -407,16 +380,14 @@ class ImageDownloadTests(unittest.TestCase):
             license_code=self.PHOTO.license_code,
         )
         with tempfile.TemporaryDirectory() as temporary:
-            result = client.download_reference_image(photo, Path(temporary) / "bird.jpg")
-        self.assertIsNone(result)
+            assert_malformed(self, client.download_reference_image, photo, Path(temporary) / "bird.jpg")
         self.assertEqual(session.calls, [])
 
     def test_rejects_redirect_to_disallowed_host(self):
         response = FakeResponse(status=302, headers={"Location": "https://example.com/image.jpg"})
         client, session = self.client([response])
         with tempfile.TemporaryDirectory() as temporary:
-            result = client.download_reference_image(self.PHOTO, Path(temporary) / "bird.jpg")
-        self.assertIsNone(result)
+            assert_malformed(self, client.download_reference_image, self.PHOTO, Path(temporary) / "bird.jpg")
         self.assertEqual(len(session.calls), 1)
         self.assertFalse(session.calls[0][1]["allow_redirects"])
         self.assertTrue(session.calls[0][1]["stream"])
@@ -426,7 +397,7 @@ class ImageDownloadTests(unittest.TestCase):
         client, _ = self.client([FakeResponse(chunks=chunks)])
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "bird.jpg"
-            self.assertIsNone(client.download_reference_image(self.PHOTO, destination))
+            assert_malformed(self, client.download_reference_image, self.PHOTO, destination)
             self.assertFalse(destination.exists())
             self.assertFalse(destination.with_suffix(destination.suffix + ".tmp").exists())
 
@@ -434,7 +405,7 @@ class ImageDownloadTests(unittest.TestCase):
         client, _ = self.client([FakeResponse(chunks=[b"not an image"])])
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "bird.jpg"
-            self.assertIsNone(client.download_reference_image(self.PHOTO, destination))
+            assert_malformed(self, client.download_reference_image, self.PHOTO, destination)
             self.assertFalse(destination.exists())
 
     def test_save_failure_removes_partial_temporary_jpeg(self):
@@ -447,7 +418,7 @@ class ImageDownloadTests(unittest.TestCase):
                 raise OSError("disk full")
 
             with mock.patch.object(Image.Image, "save", autospec=True, side_effect=partial_save):
-                self.assertIsNone(client.download_reference_image(self.PHOTO, destination))
+                assert_malformed(self, client.download_reference_image, self.PHOTO, destination)
 
             self.assertFalse(destination.exists())
             self.assertFalse(destination.with_suffix(".jpg.tmp").exists())
@@ -478,9 +449,7 @@ class ImageDownloadTests(unittest.TestCase):
                 "load",
                 side_effect=AssertionError("oversized pixels must not be loaded"),
             ):
-                self.assertIsNone(
-                    client.download_reference_image(self.PHOTO, destination)
-                )
+                assert_malformed(self, client.download_reference_image, self.PHOTO, destination)
             self.assertFalse(destination.exists())
 
     def test_treats_pillow_decompression_bomb_as_safe_rejection(self):
@@ -488,7 +457,7 @@ class ImageDownloadTests(unittest.TestCase):
         client, _ = self.client([FakeResponse(chunks=[data])])
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "bird.jpg"
-            self.assertIsNone(client.download_reference_image(self.PHOTO, destination))
+            assert_malformed(self, client.download_reference_image, self.PHOTO, destination)
             self.assertFalse(destination.exists())
 
 

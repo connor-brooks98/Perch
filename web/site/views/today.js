@@ -1,12 +1,5 @@
-import {birdImage, favoriteButton, visitCard} from "../components.js";
+import {birdImage, element, favoriteButton, visitCard} from "../components.js";
 import {formatConfidence, formatRelativeTime} from "../format.js";
-
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
 function localHour(hour) {
   if (hour === null || hour === undefined) return "—";

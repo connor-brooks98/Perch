@@ -16,17 +16,6 @@ MAX_PAGE_SIZE = 100
 _ENRICHMENT_IMAGE_RE = re.compile(r"^[0-9a-f]{24}-[0-9a-f]{32}\.jpg$")
 _CANONICAL_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
-EFFECTIVE_SQL = """
-SELECT d.*, COALESCE(NULLIF(a.corrected_common_name,''), d.common_name) AS effective_common,
-       CASE WHEN a.corrected_common_name IS NOT NULL
-            THEN NULLIF(a.corrected_scientific,'') ELSE d.scientific
-       END AS effective_scientific,
-       COALESCE(a.favorite, 0) AS favorite, COALESCE(a.excluded, 0) AS excluded,
-       a.corrected_common_name IS NOT NULL AS corrected
-FROM detections d LEFT JOIN detection_annotations a ON a.detection_id = d.id
-"""
-
-
 class InvalidCorrection(ValueError):
     pass
 
@@ -190,21 +179,9 @@ def _serialize_detection(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _effective_rows(
-    conn: sqlite3.Connection,
-    *,
-    include_excluded: bool = False,
-):
-    where = "" if include_excluded else " WHERE e.excluded = 0"
-    return conn.execute(
-        f"SELECT * FROM ({EFFECTIVE_SQL}) e{where} "
-        "ORDER BY e.captured_at DESC, e.id DESC"
-    ).fetchall()
-
-
 def detection(conn: sqlite3.Connection, id: int) -> dict[str, Any] | None:
     row = conn.execute(
-        f"SELECT * FROM ({EFFECTIVE_SQL}) e WHERE e.id = ?", (id,)
+        "SELECT * FROM journal_visits e WHERE e.id = ?", (id,)
     ).fetchone()
     return _serialize_detection(row) if row else None
 
@@ -305,7 +282,7 @@ def detections(
         parameters.append(species_key)
     parameters.append(bounded + 1)
     rows = conn.execute(
-        f"SELECT * FROM ({EFFECTIVE_SQL}) e WHERE {' AND '.join(clauses)} "
+        f"SELECT * FROM journal_visits e WHERE {' AND '.join(clauses)} "
         "ORDER BY e.captured_at DESC, e.id DESC LIMIT ?",
         parameters,
     ).fetchall()
@@ -326,7 +303,7 @@ def today(
     start, end = _day_bounds(local_now.date(), tz_name)
     _register_sql_functions(conn)
     rows = conn.execute(
-        f"SELECT * FROM ({EFFECTIVE_SQL}) e WHERE e.excluded = 0 "
+        "SELECT * FROM journal_visits e WHERE e.excluded = 0 "
         "ORDER BY e.captured_at DESC, e.id DESC LIMIT ?",
         (bounded + 1,),
     ).fetchall()
@@ -335,15 +312,15 @@ def today(
     latest_row = recent_rows[0] if recent_rows else None
 
     totals = conn.execute(
-        f"SELECT COUNT(*) AS visits, COUNT(DISTINCT "
+        "SELECT COUNT(*) AS visits, COUNT(DISTINCT "
         "journal_species_key(e.effective_common, e.effective_scientific)) AS species "
-        f"FROM ({EFFECTIVE_SQL}) e WHERE e.excluded = 0 "
+        "FROM journal_visits e WHERE e.excluded = 0 "
         "AND e.captured_at >= ? AND e.captured_at < ?",
         (start, end),
     ).fetchone()
     hour_rows = conn.execute(
-        f"SELECT journal_local_hour(e.captured_at, ?) AS hour, COUNT(*) AS visits "
-        f"FROM ({EFFECTIVE_SQL}) e WHERE e.excluded = 0 "
+        "SELECT journal_local_hour(e.captured_at, ?) AS hour, COUNT(*) AS visits "
+        "FROM journal_visits e WHERE e.excluded = 0 "
         "AND e.captured_at >= ? AND e.captured_at < ? "
         "GROUP BY hour ORDER BY hour",
         (tz_name, start, end),
@@ -356,7 +333,7 @@ def today(
     latest = _serialize_detection(latest_row) if latest_row else None
     if latest:
         earlier = conn.execute(
-            f"SELECT 1 FROM ({EFFECTIVE_SQL}) e WHERE e.excluded = 0 "
+            "SELECT 1 FROM journal_visits e WHERE e.excluded = 0 "
             "AND e.id <> ? AND journal_species_key("
             "e.effective_common, e.effective_scientific) = ? LIMIT 1",
             (latest["id"], latest["species_key"]),
@@ -398,31 +375,31 @@ def species(
         raise ValueError("unsupported species sort")
     _register_sql_functions(conn)
     rows = conn.execute(
-        f"WITH keyed AS ("
-        f"SELECT e.*, "
-        f"journal_species_key(e.effective_common, e.effective_scientific) "
-        f"AS species_key FROM ({EFFECTIVE_SQL}) e WHERE e.excluded = 0"
-        f"), ranked AS ("
-        f"SELECT k.*, "
-        f"ROW_NUMBER() OVER (PARTITION BY k.species_key "
-        f"ORDER BY k.captured_at DESC, k.id DESC) AS newest_rank, "
-        f"ROW_NUMBER() OVER (PARTITION BY k.species_key "
-        f"ORDER BY k.favorite DESC, k.captured_at DESC, k.id DESC) "
-        f"AS cover_rank FROM keyed k"
-        f"), albums AS ("
-        f"SELECT r.species_key, "
-        f"MAX(CASE WHEN r.newest_rank = 1 THEN r.effective_common END) "
-        f"AS common_name, "
-        f"MAX(CASE WHEN r.newest_rank = 1 THEN r.effective_scientific END) "
-        f"AS scientific, COUNT(*) AS visits, "
-        f"MIN(r.captured_at) AS first_seen, MAX(r.captured_at) AS last_seen, "
-        f"MAX(CASE WHEN r.cover_rank = 1 THEN r.thumbnail END) AS thumbnail "
-        f"FROM ranked r GROUP BY r.species_key"
-        f") SELECT a.*, s.species_key IS NULL AS is_new "
-        f"FROM albums a LEFT JOIN species_journal_state s "
-        f"ON s.species_key = a.species_key "
-        f"WHERE ? = '' OR instr(journal_casefold(a.common_name), ?) > 0 "
-        f"OR instr(journal_casefold(a.scientific), ?) > 0 "
+        "WITH keyed AS ("
+        "SELECT e.*, "
+        "journal_species_key(e.effective_common, e.effective_scientific) "
+        "AS species_key FROM journal_visits e WHERE e.excluded = 0"
+        "), ranked AS ("
+        "SELECT k.*, "
+        "ROW_NUMBER() OVER (PARTITION BY k.species_key "
+        "ORDER BY k.captured_at DESC, k.id DESC) AS newest_rank, "
+        "ROW_NUMBER() OVER (PARTITION BY k.species_key "
+        "ORDER BY k.favorite DESC, k.captured_at DESC, k.id DESC) "
+        "AS cover_rank FROM keyed k"
+        "), albums AS ("
+        "SELECT r.species_key, "
+        "MAX(CASE WHEN r.newest_rank = 1 THEN r.effective_common END) "
+        "AS common_name, "
+        "MAX(CASE WHEN r.newest_rank = 1 THEN r.effective_scientific END) "
+        "AS scientific, COUNT(*) AS visits, "
+        "MIN(r.captured_at) AS first_seen, MAX(r.captured_at) AS last_seen, "
+        "MAX(CASE WHEN r.cover_rank = 1 THEN r.thumbnail END) AS thumbnail "
+        "FROM ranked r GROUP BY r.species_key"
+        ") SELECT a.*, s.species_key IS NULL AS is_new "
+        "FROM albums a LEFT JOIN species_journal_state s "
+        "ON s.species_key = a.species_key "
+        "WHERE ? = '' OR instr(journal_casefold(a.common_name), ?) > 0 "
+        "OR instr(journal_casefold(a.scientific), ?) > 0 "
         f"ORDER BY {order_by[sort]} LIMIT ?",
         (needle, needle, needle, bounded),
     ).fetchall()
@@ -459,8 +436,8 @@ def species_detail(
         "journal_species_key(e.effective_common, e.effective_scientific) = ?"
     )
     summary = conn.execute(
-        f"SELECT COUNT(*) AS visits, MIN(e.captured_at) AS first_seen, "
-        f"MAX(e.captured_at) AS last_seen FROM ({EFFECTIVE_SQL}) e "
+        "SELECT COUNT(*) AS visits, MIN(e.captured_at) AS first_seen, "
+        "MAX(e.captured_at) AS last_seen FROM journal_visits e "
         f"WHERE {species_clause}",
         (species_key,),
     ).fetchone()
@@ -468,18 +445,18 @@ def species_detail(
         return None
 
     newest = conn.execute(
-        f"SELECT * FROM ({EFFECTIVE_SQL}) e WHERE {species_clause} "
+        f"SELECT * FROM journal_visits e WHERE {species_clause} "
         "ORDER BY e.captured_at DESC, e.id DESC LIMIT 1",
         (species_key,),
     ).fetchone()
     favorite_cover = conn.execute(
-        f"SELECT * FROM ({EFFECTIVE_SQL}) e WHERE {species_clause} "
+        f"SELECT * FROM journal_visits e WHERE {species_clause} "
         "ORDER BY e.favorite DESC, e.captured_at DESC, e.id DESC LIMIT 1",
         (species_key,),
     ).fetchone()
     hour_rows = conn.execute(
-        f"SELECT journal_local_hour(e.captured_at, ?) AS hour, COUNT(*) AS visits "
-        f"FROM ({EFFECTIVE_SQL}) e WHERE {species_clause} "
+        "SELECT journal_local_hour(e.captured_at, ?) AS hour, COUNT(*) AS visits "
+        f"FROM journal_visits e WHERE {species_clause} "
         "GROUP BY hour ORDER BY hour",
         (tz_name, species_key),
     ).fetchall()
@@ -494,7 +471,7 @@ def species_detail(
         page_parameters.extend((captured_at, captured_at, row_id))
     page_parameters.append(bounded + 1)
     rows = conn.execute(
-        f"SELECT * FROM ({EFFECTIVE_SQL}) e "
+        "SELECT * FROM journal_visits e "
         f"WHERE {' AND '.join(page_clauses)} "
         "ORDER BY e.captured_at DESC, e.id DESC LIMIT ?",
         page_parameters,
@@ -521,7 +498,7 @@ def species_detail(
 def mark_species_opened(conn: sqlite3.Connection, species_key: str) -> bool:
     _register_sql_functions(conn)
     exists = conn.execute(
-        f"SELECT 1 FROM ({EFFECTIVE_SQL}) e WHERE e.excluded = 0 AND "
+        "SELECT 1 FROM journal_visits e WHERE e.excluded = 0 AND "
         "journal_species_key(e.effective_common, e.effective_scientific) = ? LIMIT 1",
         (species_key,),
     ).fetchone()

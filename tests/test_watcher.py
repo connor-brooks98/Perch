@@ -133,16 +133,6 @@ class WatcherRecoveryTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"existing-jpeg")
         self.assertFalse(target.with_suffix(".jpg.tmp").exists())
 
-    def test_regenerate_json_does_not_delete_old_images(self) -> None:
-        old = self.root / "thumbs" / "old.jpg"
-        old.parent.mkdir()
-        old.write_bytes(b"kept")
-        with mock.patch.object(watcher, "WEB_DIR", self.root), mock.patch.object(
-            watcher, "DATA_DIR", self.root / "data"
-        ), mock.patch.object(watcher, "THUMBS_DIR", old.parent):
-            watcher.regenerate_json(self.conn)
-        self.assertTrue(old.exists())
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import sys
+import tempfile
 import types
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +66,35 @@ class PullerCursorTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "timezone-aware"):
             puller.format_blink_since(datetime(2026, 7, 14, 12, 49))
+
+
+class PullerLoopTests(unittest.TestCase):
+    def test_outage_at_boot_retries_sign_in_and_alerts_once(self) -> None:
+        puller = load_puller()
+        blink = MagicMock(save=AsyncMock())
+        outage = ConnectionError("Blink is unreachable")
+
+        class Stop(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as temporary, patch.multiple(
+            puller,
+            CLIPS_DIR=Path(temporary) / "clips",
+            DB_PATH=str(Path(temporary) / "feeder.sqlite"),
+            ClientSession=MagicMock(return_value=AsyncMock()),
+            make_blink=AsyncMock(side_effect=[outage, outage, blink]),
+            poll_once=AsyncMock(return_value=0),
+            notify=MagicMock(),
+        ), patch.object(
+            puller.asyncio, "sleep", AsyncMock(side_effect=[None, None, Stop])
+        ):
+            with self.assertLogs("puller", "ERROR"), self.assertRaises(Stop):
+                asyncio.run(puller.run())
+
+            self.assertEqual(puller.make_blink.await_count, 3)
+            puller.poll_once.assert_awaited_once()
+            puller.notify.failure.assert_called_once()
+            puller.notify.push.assert_called_once()
 
 
 if __name__ == "__main__":

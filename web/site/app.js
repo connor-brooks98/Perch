@@ -15,17 +15,29 @@ function removeInlineError() {
   view.querySelector("[data-inline-error]")?.remove();
 }
 
+function loadMore(fetchPage, appendPage, failure) {
+  return async (cursor, grid, button) => {
+    button.disabled = true;
+    try {
+      const page = await fetchPage(cursor);
+      appendPage(grid, page.detections || page.gallery || [], visitActions);
+      if (page.next_cursor) {
+        button.dataset.cursor = page.next_cursor;
+        button.disabled = false;
+      } else button.remove();
+    } catch (_error) {
+      button.disabled = false;
+      showStatus(failure);
+    }
+  };
+}
+
 async function loadToday(version) {
   removeInlineError();
   try {
     const data = await getToday();
     if (version !== renderVersion) return;
-    renderToday(view, data, {
-      onToggleFavorite: (detection, favorite) => patchDetection(detection.id, {favorite}),
-      onCorrect: (detection) => {
-        window.location.hash = `#/visits/${encodeURIComponent(detection.id)}`;
-      },
-    });
+    renderToday(view, data, visitActions);
     showStatus("");
   } catch (_error) {
     if (version !== renderVersion) return;
@@ -72,20 +84,11 @@ async function loadHistory(version, params) {
         replaceHash("history", next);
         loadHistory(++renderVersion, new URLSearchParams(window.location.hash.split("?", 2)[1] || ""));
       },
-      onLoadMore: async (cursor, grid, button) => {
-        button.disabled = true;
-        try {
-          const page = await getDetections({...filters, favorite: filters.favorite || "", cursor});
-          appendHistoryVisits(grid, page.detections || [], visitActions);
-          if (page.next_cursor) {
-            button.dataset.cursor = page.next_cursor;
-            button.disabled = false;
-          } else button.remove();
-        } catch (_error) {
-          button.disabled = false;
-          showStatus("Older visits could not be loaded. Try again.");
-        }
-      },
+      onLoadMore: loadMore(
+        (cursor) => getDetections({...filters, favorite: filters.favorite || "", cursor}),
+        appendHistoryVisits,
+        "Older visits could not be loaded. Try again.",
+      ),
     });
   } catch (_error) {
     if (version !== renderVersion) return;
@@ -117,20 +120,11 @@ async function loadFavorites(version) {
     if (version !== renderVersion) return;
     renderFavorites(view, data, {
       ...visitActions,
-      onLoadMore: async (cursor, grid, button) => {
-        button.disabled = true;
-        try {
-          const page = await getDetections({favorite: true, cursor});
-          appendFavorites(grid, page.detections || [], visitActions);
-          if (page.next_cursor) {
-            button.dataset.cursor = page.next_cursor;
-            button.disabled = false;
-          } else button.remove();
-        } catch (_error) {
-          button.disabled = false;
-          showStatus("Older favorites could not be loaded. Try again.");
-        }
-      },
+      onLoadMore: loadMore(
+        (cursor) => getDetections({favorite: true, cursor}),
+        appendFavorites,
+        "Older favorites could not be loaded. Try again.",
+      ),
     });
   } catch (_error) {
     if (version !== renderVersion) return;
@@ -155,20 +149,11 @@ async function loadSpecies(version, key) {
           return version === renderVersion ? {status: "failed"} : null;
         }
       },
-      onLoadMore: async (cursor, grid, button) => {
-        button.disabled = true;
-        try {
-          const page = await getSpeciesDetail(key, {cursor});
-          appendSpeciesGallery(grid, page.gallery || [], visitActions);
-          if (page.next_cursor) {
-            button.dataset.cursor = page.next_cursor;
-            button.disabled = false;
-          } else button.remove();
-        } catch (_error) {
-          button.disabled = false;
-          showStatus("Older species visits could not be loaded. Try again.");
-        }
-      },
+      onLoadMore: loadMore(
+        (cursor) => getSpeciesDetail(key, {cursor}),
+        appendSpeciesGallery,
+        "Older species visits could not be loaded. Try again.",
+      ),
     });
   } catch (_error) {
     if (version !== renderVersion) return;

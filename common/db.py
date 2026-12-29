@@ -48,6 +48,7 @@ def initialize(db_path: str | Path, *, timeout_seconds: float = 5) -> None:
         conn.executescript(SCHEMA_PATH.read_text())
         _migrate_clips(conn)
         _migrate_detections(conn)
+        _refetch_empty_profiles(conn)
     finally:
         if conn is not None:
             conn.close()
@@ -87,6 +88,19 @@ def _migrate_detections(conn: sqlite3.Connection) -> None:
         )
 
 
+def _refetch_empty_profiles(conn: sqlite3.Connection) -> None:
+    """Look up species again if their cached profile has nothing to show.
+
+    Earlier versions discarded every description and photo, then treated the
+    empty result as fresh for 90 days.
+    """
+    with conn:
+        conn.execute(
+            "UPDATE species_profiles SET fetched_at = NULL "
+            "WHERE introduction IS NULL AND reference_image IS NULL"
+        )
+
+
 # ---- state (key/value cursors) ------------------------------------------
 
 def get_state(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
@@ -123,13 +137,6 @@ def add_clip(conn: sqlite3.Connection, filename: str, camera: str, captured_at: 
     )
     conn.commit()
     return cur.lastrowid
-
-
-def pending_clips(conn: sqlite3.Connection, limit: int = 25):
-    return conn.execute(
-        "SELECT * FROM clips WHERE status = 'pending' ORDER BY captured_at ASC LIMIT ?",
-        (limit,),
-    ).fetchall()
 
 
 def claim_pending_clips(conn: sqlite3.Connection, limit: int = 25):
@@ -204,93 +211,40 @@ def mark_clip(conn: sqlite3.Connection, clip_id: int, status: str, note: str | N
 
 # ---- detections ----------------------------------------------------------
 
-def add_detection(
-    conn: sqlite3.Connection,
-    clip_id: int,
-    common_name: str,
-    scientific: str | None,
-    confidence: float,
-    captured_at: str,
-    thumbnail: str,
-    display_image: str,
-) -> int:
-    cur = conn.execute(
-        "INSERT INTO detections"
-        "(clip_id, common_name, scientific, confidence, captured_at, thumbnail, display_image, created_at) "
-        "VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(clip_id) DO UPDATE SET "
-        "  common_name = excluded.common_name, scientific = excluded.scientific, "
-        "  confidence  = excluded.confidence,  captured_at = excluded.captured_at, "
-        "  thumbnail   = excluded.thumbnail, display_image = excluded.display_image, "
-        "  created_at  = excluded.created_at",
-        (
-            clip_id,
-            common_name,
-            scientific,
-            confidence,
-            captured_at,
-            thumbnail,
-            display_image,
-            now_iso(),
-        ),
-    )
-    conn.commit()
-    return cur.lastrowid
+_UPSERT_DETECTION = """
+INSERT INTO detections
+    (clip_id, common_name, scientific, confidence, captured_at,
+     thumbnail, display_image, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(clip_id) DO UPDATE SET
+    common_name = excluded.common_name, scientific = excluded.scientific,
+    confidence = excluded.confidence, captured_at = excluded.captured_at,
+    thumbnail = excluded.thumbnail, display_image = excluded.display_image,
+    created_at = excluded.created_at
+"""
+
+
+def _upsert_detection(conn: sqlite3.Connection, *detection) -> int:
+    return conn.execute(_UPSERT_DETECTION, (*detection, now_iso())).lastrowid
+
+
+def add_detection(conn: sqlite3.Connection, *detection) -> int:
+    """Upsert the one detection a clip may have.
+
+    Values follow the column order of _UPSERT_DETECTION, without created_at.
+    """
+    with conn:
+        return _upsert_detection(conn, *detection)
 
 
 def finish_clip_with_detection(
-    conn: sqlite3.Connection,
-    clip_id: int,
-    common_name: str,
-    scientific: str | None,
-    confidence: float,
-    captured_at: str,
-    thumbnail: str,
-    display_image: str,
+    conn: sqlite3.Connection, clip_id: int, common_name: str, *detection
 ) -> None:
     """Atomically upsert a detection and mark its source clip done."""
     with conn:
+        _upsert_detection(conn, clip_id, common_name, *detection)
         conn.execute(
-            "INSERT INTO detections"
-            "(clip_id, common_name, scientific, confidence, captured_at, thumbnail, display_image, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(clip_id) DO UPDATE SET "
-            "  common_name = excluded.common_name, scientific = excluded.scientific, "
-            "  confidence  = excluded.confidence,  captured_at = excluded.captured_at, "
-            "  thumbnail   = excluded.thumbnail, display_image = excluded.display_image, "
-            "  created_at  = excluded.created_at",
-            (
-                clip_id,
-                common_name,
-                scientific,
-                confidence,
-                captured_at,
-                thumbnail,
-                display_image,
-                now_iso(),
-            ),
-        )
-        conn.execute(
-            "UPDATE clips SET status = ?, note = ?, next_attempt_at = NULL, "
+            "UPDATE clips SET status = 'done', note = ?, next_attempt_at = NULL, "
             "processing_started_at = NULL WHERE id = ?",
-            ("done", common_name, clip_id),
+            (common_name, clip_id),
         )
-
-
-def detection_count(conn: sqlite3.Connection) -> int:
-    """Total detections ever recorded (not limited by the dashboard window)."""
-    return conn.execute("SELECT COUNT(*) AS n FROM detections").fetchone()["n"]
-
-
-def recent_detections(conn: sqlite3.Connection, limit: int = 200):
-    return conn.execute(
-        "SELECT * FROM detections ORDER BY captured_at DESC LIMIT ?",
-        (limit,),
-    ).fetchall()
-
-
-def species_tally(conn: sqlite3.Connection):
-    return conn.execute(
-        "SELECT common_name, scientific, COUNT(*) AS n, MAX(captured_at) AS last_seen "
-        "FROM detections GROUP BY common_name ORDER BY n DESC"
-    ).fetchall()

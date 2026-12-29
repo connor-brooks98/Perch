@@ -14,7 +14,7 @@ Model files are NOT bundled. Install the verified pair under classifier/model/
 """
 from __future__ import annotations
 
-import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,8 +26,8 @@ try:  # the lightweight runtime we install on the Pi
 except ImportError:  # fallback so the module imports anywhere for testing
     from tensorflow.lite import Interpreter  # type: ignore
 
-_PAREN_RE = re.compile(r"^(.*?)\s*\((.*)\)\s*$")
-_INDEX_PREFIX_RE = re.compile(r"^\s*(\d+)[\s,]+(.*)$")
+sys.path.insert(0, "/app")
+from common.labels import is_bird, read_labels, split_label  # noqa: E402
 
 
 @dataclass
@@ -40,16 +40,7 @@ class Prediction:
 
     @property
     def is_bird(self) -> bool:
-        return "background" not in self.label.lower() and self.label.strip() != ""
-
-
-def _split_label(raw: str) -> tuple[str, str | None]:
-    """Coral labels read 'Scientific name (Common Name)'. Return (common, sci)."""
-    m = _PAREN_RE.match(raw)
-    if m:
-        scientific, common = m.group(1).strip(), m.group(2).strip()
-        return (common or raw, scientific or None)
-    return (raw, None)
+        return is_bird(self.label)
 
 
 class BirdClassifier:
@@ -66,23 +57,7 @@ class BirdClassifier:
         self.inp = self.interp.get_input_details()[0]
         self.out = self.interp.get_output_details()[0]
         _, self.height, self.width, _ = self.inp["shape"]
-        self.labels = self._load_labels(labels_path)
-
-    @staticmethod
-    def _load_labels(path: Path) -> dict[int, str]:
-        labels: dict[int, str] = {}
-        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines()):
-            text = line.strip()
-            if not text:
-                continue
-            m = _INDEX_PREFIX_RE.match(text)
-            if m:
-                # File carries explicit indices ("964 Cardinalis ..."): trust them,
-                # so a blank/missing line can't silently shift every class by one.
-                labels[int(m.group(1))] = m.group(2).strip()
-            else:
-                labels[i] = text
-        return labels
+        self.labels = read_labels(labels_path.read_text(encoding="utf-8"))
 
     def _letterbox(self, image: Image.Image, padding_color: int = 0) -> Image.Image:
         """Resize preserving aspect ratio, then pad to the model's exact
@@ -122,5 +97,5 @@ class BirdClassifier:
 
         idx = int(np.argmax(scores))
         label = self.labels.get(idx, f"class_{idx}")
-        common, scientific = _split_label(label)
+        common, scientific = split_label(label)
         return Prediction(idx, label, common, scientific, float(scores[idx]))

@@ -1,5 +1,5 @@
 // Minimal offline shell. Caches the app frame; data is always fetched fresh.
-const CACHE = "perch-shell-v2";
+const CACHE = "perch-shell-v3";
 const SHELL = [
   "./",
   "index.html",
@@ -26,7 +26,9 @@ const SHELL = [
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // Skip the browser's own cache, or a new version could store old files.
+  const fresh = SHELL.map((path) => new Request(path, { cache: "reload" }));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(fresh)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {

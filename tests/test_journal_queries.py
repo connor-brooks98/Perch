@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import inspect
-import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -519,7 +518,7 @@ class JournalQueryTests(unittest.TestCase):
         page_queries = [
             statement
             for statement in statements
-            if statement.startswith("SELECT * FROM (")
+            if statement.startswith("SELECT * FROM journal_visits")
             and "ORDER BY e.captured_at DESC, e.id DESC" in statement
         ]
         self.assertEqual(len(detail["gallery"]), 2)

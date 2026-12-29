@@ -39,7 +39,7 @@ DB_PATH = os.getenv("DB_PATH", "/data/db/feeder.sqlite")
 CAMERA_NAME = os.getenv("CAMERA_NAME", "all").strip() or "all"
 POLL_INTERVAL = max(60, int(os.getenv("POLL_INTERVAL", "300")))
 RETAIN_DAYS = int(os.getenv("RETAIN_DAYS", "14"))
-HEARTBEAT_EVERY = int(os.getenv("HEARTBEAT_EVERY", "12"))  # cycles between "ok" pings
+HEARTBEAT_EVERY = max(1, int(os.getenv("HEARTBEAT_EVERY", "12")))  # cycles between "ok" pings
 
 # Matches blinkpy's to_alphanumeric(created_at): FeederCam_20240105T1322090000.mp4
 TS_RE = re.compile(r"(\d{8})T(\d{6})")
@@ -177,41 +177,32 @@ async def run() -> None:
     CLIPS_DIR.mkdir(parents=True, exist_ok=True)
     db.initialize(DB_PATH)
     conn = db.connect(DB_PATH)
+    blink = None
+    failing = False
     cycle = 0
 
     async with ClientSession() as session:
-        blink = await make_blink(session)
-        log.info("authenticated; polling every %ss for camera '%s'", POLL_INTERVAL, CAMERA_NAME)
-        notify.push("puller started", title="🐦 feeder", tags="hatching_chick")
-
         while True:
             cycle += 1
             try:
-                added = await poll_once(blink, conn)
-                if added:
-                    notify.push(f"pulled {added} new clip(s)", title="🐦 feeder", tags="camera")
-                elif cycle % HEARTBEAT_EVERY == 0:
-                    notify.heartbeat("puller", f"cycle {cycle}, no new clips")
-                    # Keep on-disk creds fresh even without a restart.
-                    try:
-                        await blink.save(CREDS_PATH)
-                    except Exception:  # noqa: BLE001
-                        log.warning("could not persist refreshed creds", exc_info=True)
-            except FileNotFoundError as exc:
-                log.error("%s", exc)
-                notify.failure("puller", str(exc))
-                # Under `restart: unless-stopped` a bare return would exit(0) and
-                # respawn within seconds, spamming ntfy. Back off before exiting.
-                await asyncio.sleep(60)
-                return
+                # Signing in happens inside the loop, so a Blink or Wi-Fi outage at
+                # boot waits for the next cycle instead of crash-looping the login.
+                if blink is None:
+                    blink = await make_blink(session)
+                    log.info("authenticated; polling every %ss for camera '%s'", POLL_INTERVAL, CAMERA_NAME)
+                await poll_once(blink, conn)
+                if failing:
+                    notify.push("puller is working again", title="🐦 feeder", tags="white_check_mark")
+                    failing = False
+                if cycle % HEARTBEAT_EVERY == 0:
+                    notify.heartbeat("puller", f"cycle {cycle}")
+                    await blink.save(CREDS_PATH)  # keep rotated tokens fresh on disk
             except Exception as exc:  # noqa: BLE001
                 log.exception("poll failed: %s", exc)
-                notify.failure("puller", f"poll failed: {exc}")
-                # Try to rebuild the session in case the token expired.
-                try:
-                    blink = await make_blink(session)
-                except Exception as reauth:  # noqa: BLE001
-                    log.error("re-auth failed: %s", reauth)
+                if not failing:  # one alert per outage, not one per cycle
+                    notify.failure("puller", f"poll failed: {exc}")
+                    failing = True
+                blink = None  # sign in again next cycle in case the token expired
             await asyncio.sleep(POLL_INTERVAL)
 
 

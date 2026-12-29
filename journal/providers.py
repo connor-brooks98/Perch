@@ -23,6 +23,11 @@ ALLOWED_IMAGE_HOSTS = {
     "inaturalist-open-data.s3.amazonaws.com",
     "static.inaturalist.org",
 }
+# Nested fields must be named, or iNaturalist returns only the photo's id.
+TAXA_FIELDS = (
+    "(id:!t,name:!t,rank:!t,iconic_taxon_name:!t,wikipedia_url:!t,"
+    "default_photo:(medium_url:!t,attribution:!t,license_code:!t))"
+)
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_JSON_BYTES = 1024 * 1024
 IMAGE_CHUNK_BYTES = 64 * 1024
@@ -79,6 +84,22 @@ class ReferenceImage:
     source_url: str
 
 
+def failure_category(exc: BaseException) -> str:
+    """Reduce any error to a fixed category, so provider text never leaks."""
+    if isinstance(exc, ProviderFailure):
+        return exc.category
+    if isinstance(exc, (requests.Timeout, TimeoutError)):
+        return "timeout"
+    if isinstance(exc, requests.HTTPError):
+        status = exc.response.status_code if exc.response is not None else None
+        return {429: "throttled", 404: "not_found"}.get(status, "unavailable")
+    if isinstance(exc, requests.RequestException):
+        return "unavailable"
+    if isinstance(exc, (ValueError, TypeError)):
+        return "malformed"
+    return "unavailable"
+
+
 class RateGate:
     def __init__(
         self,
@@ -101,6 +122,14 @@ class RateGate:
         self._last_request = self._clock()
 
 
+def _https_wikipedia(url: object) -> object:
+    """iNaturalist still lists Wikipedia pages with http:// addresses."""
+    insecure = "http://en.wikipedia.org/"
+    if isinstance(url, str) and url.startswith(insecure):
+        return "https://en.wikipedia.org/" + url[len(insecure):]
+    return url
+
+
 class ProviderClient:
     def __init__(
         self,
@@ -108,7 +137,6 @@ class ProviderClient:
         session: requests.Session | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
-        raise_failures: bool = False,
         user_agent_contact: str | None = None,
     ) -> None:
         self.session = session or requests.Session()
@@ -119,23 +147,16 @@ class ProviderClient:
         agent = USER_AGENT if not contact else f"{USER_AGENT}; contact: {contact}"
         self.session.headers.update({"User-Agent": agent})
         self._rate_gate = RateGate(clock=clock, sleep=sleep)
-        self._raise_failures = raise_failures
 
     def match_species(self, scientific_name: str) -> TaxonMatch | None:
-        fields = (
-            "id,name,rank,iconic_taxon_name,wikipedia_url,default_photo"
+        payload = self._request_json(
+            INATURALIST_TAXA_URL,
+            params={"q": scientific_name, "rank": "species", "fields": TAXA_FIELDS},
         )
-        try:
-            payload = self._request_json(
-                INATURALIST_TAXA_URL,
-                params={"q": scientific_name, "rank": "species", "fields": fields},
-            )
-        except (requests.RequestException, RuntimeError, ValueError, TypeError) as exc:
-            return self._handle_failure(exc)
 
         results = payload.get("results") if isinstance(payload, dict) else None
         if not isinstance(results, list):
-            return self._reject("malformed")
+            raise ProviderFailure("malformed")
 
         expected_name = scientific_name.casefold()
         for result in results:
@@ -150,7 +171,7 @@ class ProviderClient:
                 or not isinstance(result.get("id"), int)
             ):
                 continue
-            wikipedia_url = result.get("wikipedia_url")
+            wikipedia_url = _https_wikipedia(result.get("wikipedia_url"))
             if not self._allowed_wikipedia_page_url(wikipedia_url):
                 wikipedia_url = None
             return TaxonMatch(
@@ -161,36 +182,33 @@ class ProviderClient:
             )
         return None
 
-    def fetch_summary(self, wikipedia_url: str) -> PageSummary | None:
+    def fetch_summary(self, wikipedia_url: str) -> PageSummary:
         if not self._allowed_wikipedia_page_url(wikipedia_url):
-            return None
+            raise ProviderFailure("malformed")
         parsed = urlparse(wikipedia_url)
         prefix = "/wiki/"
         title = unquote(parsed.path[len(prefix) :])
         summary_url = WIKIMEDIA_SUMMARY_URL + quote(title, safe="")
-        try:
-            payload = self._request_json(summary_url)
-        except (requests.RequestException, RuntimeError, ValueError, TypeError) as exc:
-            return self._handle_failure(exc)
+        payload = self._request_json(summary_url)
         if not isinstance(payload, dict):
-            return None
+            raise ProviderFailure("malformed")
         extract = payload.get("extract")
         content_urls = payload.get("content_urls")
         if not isinstance(extract, str) or not extract.strip():
-            return None
+            raise ProviderFailure("malformed")
         if not isinstance(content_urls, dict):
-            return None
+            raise ProviderFailure("malformed")
         desktop = content_urls.get("desktop")
         page_url = desktop.get("page") if isinstance(desktop, dict) else None
         if not self._allowed_wikipedia_page_url(page_url):
-            return None
+            raise ProviderFailure("malformed")
         return PageSummary(extract=extract, page_url=page_url)
 
     def download_reference_image(
         self, photo: PhotoMetadata, destination: str | Path
-    ) -> ReferenceImage | None:
+    ) -> ReferenceImage:
         if not self._photo_is_usable(photo) or not self._allowed_image_url(photo.url):
-            return None
+            raise ProviderFailure("malformed")
 
         response = None
         url = photo.url
@@ -208,12 +226,10 @@ class ProviderClient:
                 response.close()
                 response = None
                 if redirect_count == MAX_REDIRECTS or not location:
-                    return None
+                    raise ProviderFailure("malformed")
                 url = urljoin(url, location)
                 if not self._allowed_image_url(url):
-                    return None
-            if response is None:
-                return None
+                    raise ProviderFailure("malformed")
 
             content = io.BytesIO()
             total = 0
@@ -222,7 +238,7 @@ class ProviderClient:
                     continue
                 total += len(chunk)
                 if total > MAX_IMAGE_BYTES:
-                    return None
+                    raise ProviderFailure("malformed")
                 content.write(chunk)
 
             destination_path = Path(destination)
@@ -243,7 +259,7 @@ class ProviderClient:
                             or height > MAX_IMAGE_DIMENSION
                             or width * height > MAX_IMAGE_PIXELS
                         ):
-                            return None
+                            raise ProviderFailure("malformed")
                         source.load()
                         image = source.convert("RGB")
                 if image.width > MAX_REFERENCE_WIDTH:
@@ -262,8 +278,7 @@ class ProviderClient:
                 Image.DecompressionBombError,
                 Image.DecompressionBombWarning,
             ):
-                temporary_path.unlink(missing_ok=True)
-                return None
+                raise ProviderFailure("malformed") from None
             finally:
                 temporary_path.unlink(missing_ok=True)
             return ReferenceImage(
@@ -272,8 +287,6 @@ class ProviderClient:
                 license_code=photo.license_code,
                 source_url=photo.url,
             )
-        except (requests.RequestException, RuntimeError, ValueError, TypeError) as exc:
-            return self._handle_failure(exc)
         finally:
             if response is not None:
                 response.close()
@@ -292,45 +305,19 @@ class ProviderClient:
             if declared_length is not None:
                 length = int(declared_length)
                 if length < 0 or length > MAX_JSON_BYTES:
-                    return self._reject("malformed")
+                    raise ProviderFailure("malformed")
 
             content = bytearray()
             for chunk in response.iter_content(chunk_size=IMAGE_CHUNK_BYTES):
                 if not chunk:
                     continue
                 if len(content) + len(chunk) > MAX_JSON_BYTES:
-                    return self._reject("malformed")
+                    raise ProviderFailure("malformed")
                 content.extend(chunk)
             return json.loads(content.decode("utf-8"))
         finally:
             if response is not None:
                 response.close()
-
-    def _handle_failure(self, exc: BaseException):
-        if isinstance(exc, requests.Timeout):
-            category = "timeout"
-        elif isinstance(exc, requests.HTTPError):
-            status = exc.response.status_code if exc.response is not None else None
-            if status == 429:
-                category = "throttled"
-            elif status == 404:
-                category = "not_found"
-            else:
-                category = "unavailable"
-        elif isinstance(exc, requests.RequestException):
-            category = "unavailable"
-        elif isinstance(exc, (ValueError, TypeError, UnicodeError)):
-            category = "malformed"
-        else:
-            category = "unavailable"
-        if self._raise_failures:
-            raise ProviderFailure(category) from None
-        return None
-
-    def _reject(self, category: str):
-        if self._raise_failures:
-            raise ProviderFailure(category) from None
-        return None
 
     @staticmethod
     def _validated_photo(value: object) -> PhotoMetadata | None:

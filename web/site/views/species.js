@@ -1,12 +1,5 @@
-import {birdImage, visitCard} from "../components.js";
+import {birdImage, element, visitCard} from "../components.js";
 import {formatDate, formatVisitCount} from "../format.js";
-
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
 function localHour(hour) {
   return new Date(2020, 0, 1, Number(hour)).toLocaleTimeString(undefined, {hour: "numeric"});
