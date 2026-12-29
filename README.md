@@ -216,6 +216,25 @@ docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml up -d
 Add a Cloudflare Access policy before considering any change to dashboard
 authentication.
 
+## iPhone app
+
+`ios/` holds a native app for iPhones on iOS 26 or later. It signs in with the
+same address, username, and password as the dashboard, so the feeder needs no
+extra setup.
+
+1. Open `ios/Perch.xcodeproj` in Xcode.
+2. Select the **Perch** target, open **Signing & Capabilities**, and choose your
+   team.
+3. Connect an iPhone, choose it as the run destination, and press **Run**.
+   Repeat for each phone.
+4. In the app, enter the address you use in a browser, such as
+   `birdfeeder.local:8080`, or the `https://<pi>.<tailnet>.ts.net` address to
+   use it away from home. Each phone needs its own Tailscale sign-in for that.
+5. Tap **Allow** when iOS asks about devices on your local network.
+
+Passwords are stored in the iPhone's Keychain. The app uses plain HTTP only for
+home-network addresses. Every other address must use HTTPS.
+
 ## Security and privacy
 
 - Bird identification happens on your hardware; Perch does not send clips to
@@ -240,6 +259,7 @@ authentication.
 | `journal/` | Private API for visits, species, corrections, and cached species information. |
 | `common/` | Shared SQLite schema, helpers, label parsing, and ntfy notifier. |
 | `web/` | Caddy configuration and the static field-log dashboard. |
+| `ios/` | Native iPhone app (SwiftUI). |
 | `scripts/backup-db.sh` | SQLite backup helper. |
 | `scripts/download-model.sh` | Transactional model-bundle downloader and verifier. |
 | `scripts/prepare-data.sh` | Creates writable host data directories before the first container starts. |
