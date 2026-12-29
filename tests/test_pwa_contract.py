@@ -102,7 +102,7 @@ class PwaContractTests(unittest.TestCase):
 
     def test_service_worker_uses_v2_and_bypasses_dynamic_paths(self):
         source = read("web/site/sw.js")
-        self.assertIn('const CACHE = "perch-shell-v2"', source)
+        self.assertIn('const CACHE = "perch-shell-v3"', source)
         for path in ("/api/", "/images/", "/thumbs/", "/enrichment/"):
             self.assertIn(f'url.pathname.includes("{path}")', source)
         for asset in (

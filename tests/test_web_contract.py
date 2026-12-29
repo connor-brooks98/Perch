@@ -102,7 +102,7 @@ class WebContractTests(unittest.TestCase):
             "favicon.ico",
         }
         self.assertLessEqual(modules | required, shell)
-        self.assertIn('const CACHE = "perch-shell-v2"', source)
+        self.assertIn('const CACHE = "perch-shell-v3"', source)
         self.assertNotIn("fieldlog-v1", source)
         self.assertIn('url.pathname.includes("/api/")', source)
         self.assertIn('url.pathname.includes("/images/")', source)
