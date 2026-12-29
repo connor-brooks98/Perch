@@ -2,19 +2,16 @@
 
 Polls the DB for 'pending' clips. For each: pull a few representative frames
 with ffmpeg, classify them, keep the single highest-confidence identification,
-publish display and thumbnail images, and record the detection. After each pass
-it regenerates the static JSON the dashboard reads.
+publish display and thumbnail images, and record the detection.
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 from PIL import Image
@@ -44,7 +41,6 @@ CLIP_RETRY_DELAY = max(0, int(os.getenv("CLIP_RETRY_DELAY", "60")))
 
 IMAGES_DIR = WEB_DIR / "images"
 THUMBS_DIR = WEB_DIR / "thumbs"
-DATA_DIR = WEB_DIR / "data"
 
 
 def ffprobe_duration(path: Path) -> float:
@@ -187,39 +183,6 @@ def process_pending_batch(clf, conn, clips, *, processor=None) -> list[str]:
     return new_species
 
 
-def _today_count(rows) -> int:
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    return sum(1 for r in rows if (r["captured_at"] or "").startswith(today))
-
-
-def regenerate_json(conn) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    detections = db.recent_detections(conn, limit=300)
-    species = db.species_tally(conn)
-
-    payload = {
-        "generated_at": db.now_iso(),
-        "stats": {
-            "total": db.detection_count(conn),
-            "species": len(species),
-            "today": _today_count(detections),
-        },
-        "species": [
-            {"common": s["common_name"], "scientific": s["scientific"],
-             "count": s["n"], "last_seen": s["last_seen"]}
-            for s in species
-        ],
-        "detections": [
-            {"id": d["id"], "common": d["common_name"], "scientific": d["scientific"],
-             "confidence": round(d["confidence"], 3),
-             "captured_at": d["captured_at"], "thumb": d["thumbnail"]}
-            for d in detections
-        ],
-    }
-    tmp = DATA_DIR / "detections.json.tmp"
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp.replace(DATA_DIR / "detections.json")  # atomic swap so readers never see half a file
-
 def run() -> None:
     WEB_DIR.mkdir(parents=True, exist_ok=True)
     db.initialize(DB_PATH)
@@ -230,7 +193,6 @@ def run() -> None:
     clf = BirdClassifier(MODEL_PATH, LABELS_PATH)
     log.info("model loaded (%d labels); watching every %ss", len(clf.labels), WATCH_INTERVAL)
     notify.push("classifier started", title="🐦 feeder", tags="robot")
-    regenerate_json(conn)  # ensure the dashboard has a file to read on first boot
 
     idle_cycles = 0
     failures = 0
@@ -240,7 +202,6 @@ def run() -> None:
             failures = 0
             new_species = process_pending_batch(clf, conn, pending)
             if pending:
-                regenerate_json(conn)
                 idle_cycles = 0
                 if new_species:
                     notify.push("identified: " + ", ".join(new_species),

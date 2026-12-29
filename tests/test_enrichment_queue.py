@@ -9,8 +9,8 @@ from unittest import mock
 
 from common import db
 from journal.app import create_app
-from journal.enrichment import EnrichmentFailure, EnrichmentService
-from journal.providers import PageSummary, PhotoMetadata, ReferenceImage, TaxonMatch
+from journal.enrichment import EnrichmentService
+from journal.providers import PageSummary, PhotoMetadata, ProviderFailure, ReferenceImage, TaxonMatch
 
 
 NOW = datetime(2026, 7, 14, 12, 0, tzinfo=timezone.utc)
@@ -299,7 +299,7 @@ class EnrichmentServiceTests(unittest.TestCase):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
-                raise EnrichmentFailure("unavailable", "secret provider body")
+                raise ProviderFailure("unavailable", "secret provider body")
             reached_second_job.set()
             return original_match(scientific_name)
 
@@ -333,7 +333,7 @@ class EnrichmentServiceTests(unittest.TestCase):
                         (key, "Keep this stale text", self.iso(NOW - timedelta(days=100)), self.iso(NOW)),
                     )
                 conn.close()
-                provider = FakeProvider(failure=EnrichmentFailure(category, "secret body"))
+                provider = FakeProvider(failure=ProviderFailure(category, "secret body"))
                 service = EnrichmentService(
                     self.db_path,
                     self.image_dir,

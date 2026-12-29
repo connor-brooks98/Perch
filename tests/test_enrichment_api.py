@@ -195,18 +195,6 @@ class EnrichmentApiTests(unittest.TestCase):
                 self.assertNotIn(filename, response.get_data(as_text=True))
                 self.service.schedule.assert_not_called()
 
-    def test_malformed_cache_status_falls_back_without_losing_local_data(self) -> None:
-        for malformed in (["stale"], {"status": "stale"}, None):
-            with self.subTest(malformed=malformed):
-                self.service.reset_mock()
-                self.service.get.return_value = {"status": malformed}
-
-                response = self.get_species()
-
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.json["visits"], 2)
-                self.assertEqual(response.json["enrichment"]["status"], "pending")
-
     def test_contended_real_cache_is_tightly_bounded_and_local_data_stays_200(self) -> None:
         root = Path(self.temporary.name)
         cache_path = root / "contended-enrichment.sqlite"

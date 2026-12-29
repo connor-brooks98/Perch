@@ -144,14 +144,6 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         log.error("journal_api_error category=unexpected")
         return error("internal_error", 500)
 
-    @app.errorhandler(400)
-    def bad_request(_exc):
-        return error("bad_request", 400)
-
-    @app.errorhandler(404)
-    def not_found(_exc):
-        return error("not_found", 404)
-
     @app.get("/api/health")
     def health():
         allow_query_parameters(set())
@@ -219,6 +211,28 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         )
         return jsonify(result)
 
+    def species_profile(species_key: str, bird: dict[str, Any]) -> dict[str, Any]:
+        """Cached reading about a bird. Problems here never hide local sightings."""
+        if not bird["scientific"]:
+            return {"status": "unavailable"}
+        service = app.extensions["enrichment"]
+        profile = {"status": "pending"}
+        try:
+            profile = service.get(
+                species_key,
+                timeout_seconds=app.config["ENRICHMENT_DB_TIMEOUT_SECONDS"],
+            )
+            if profile["status"] in {"pending", "stale"}:
+                service.schedule(
+                    species_key=species_key,
+                    common=bird["common_name"],
+                    scientific=bird["scientific"],
+                    cached_profile=profile,
+                )
+        except Exception:
+            log.warning("species_enrichment_failure species_key=%s", species_key)
+        return profile
+
     @app.get("/api/species/<species_key>")
     def species_detail(species_key: str):
         allow_query_parameters({"cursor", "limit"})
@@ -239,43 +253,9 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         result = run_query(load_and_mark)
         if result is None:
             return error("not_found", 404)
-        if not result.get("scientific"):
-            profile = {"status": "unavailable"}
-        else:
-            try:
-                profile = app.extensions["enrichment"].get(
-                    species_key,
-                    timeout_seconds=app.config["ENRICHMENT_DB_TIMEOUT_SECONDS"],
-                )
-            except Exception:
-                log.warning(
-                    "species_enrichment_failure category=cache species_key=%s",
-                    species_key,
-                )
-                profile = {"status": "pending"}
-        status = profile.get("status") if isinstance(profile, dict) else None
-        if not isinstance(status, str) or status not in {
-            "pending",
-            "ready",
-            "stale",
-            "failed",
-            "unavailable",
-        }:
-            profile = {"status": "pending"}
-        if profile["status"] in {"pending", "stale"}:
-            try:
-                app.extensions["enrichment"].schedule(
-                    species_key=species_key,
-                    common=result["common_name"],
-                    scientific=result["scientific"],
-                    cached_profile=profile,
-                )
-            except Exception:
-                log.warning(
-                    "species_enrichment_failure category=schedule species_key=%s",
-                    species_key,
-                )
-        result["enrichment"] = queries.serialize_enrichment(profile)
+        result["enrichment"] = queries.serialize_enrichment(
+            species_profile(species_key, result)
+        )
         return jsonify(result)
 
     @app.get("/api/taxa")

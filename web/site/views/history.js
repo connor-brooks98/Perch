@@ -1,11 +1,4 @@
-import {visitCard} from "../components.js";
-
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
+import {element, visitCard} from "../components.js";
 
 function field(label, control) {
   const wrapper = element("label", "filter-field");
@@ -24,30 +17,21 @@ export function renderHistory(outlet, data, actions = {}) {
 
   const filters = element("form", "collection-filters");
   filters.addEventListener("submit", (event) => event.preventDefault());
-  const species = document.createElement("input");
-  species.type = "search";
-  species.value = data.filters?.species || "";
-  species.placeholder = "Species key";
-  species.addEventListener("change", () => actions.onFiltersChange?.({
-    species: species.value, favorite: favorite.checked, date: date.value,
-  }));
-  filters.append(field("Species", species));
+  const changed = () => actions.onFiltersChange?.({
+    species: data.filters?.species, favorite: favorite.checked, date: date.value,
+  });
 
   const favorite = document.createElement("input");
   favorite.type = "checkbox";
   favorite.checked = Boolean(data.filters?.favorite);
   favorite.dataset.historyFavorite = "true";
-  favorite.addEventListener("change", () => actions.onFiltersChange?.({
-    species: species.value, favorite: favorite.checked, date: date.value,
-  }));
+  favorite.addEventListener("change", changed);
   filters.append(field("Favorites only", favorite));
 
   const date = document.createElement("input");
   date.type = "date";
   date.value = data.filters?.date || "";
-  date.addEventListener("change", () => actions.onFiltersChange?.({
-    species: species.value, favorite: favorite.checked, date: date.value,
-  }));
+  date.addEventListener("change", changed);
   filters.append(field("Date", date));
   page.append(filters);
 

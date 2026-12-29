@@ -98,7 +98,7 @@ can now type commands on the Raspberry Pi in this same window.
 
 ### 2c. Install Docker and SQLite
 
-Docker runs Perch's three services. Copy each block into the connected window,
+Docker runs Perch's four services. Copy each block into the connected window,
 press Enter, and wait for it to finish.
 
 **Run on the Raspberry Pi:**
@@ -289,7 +289,7 @@ built successfully.` line is not the final checkpoint.
 docker compose up -d
 ```
 
-The camera puller, bird classifier, and dashboard now run in the background.
+The camera puller, bird classifier, journal, and dashboard now run in the background.
 The first start can take a few minutes.
 
 **Checkpoint:** Docker Compose lists the Perch services as started and returns

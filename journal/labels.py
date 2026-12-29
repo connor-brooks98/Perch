@@ -1,12 +1,11 @@
 """Installed classifier-label catalog used for controlled corrections."""
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
-_INDEX_PREFIX_RE = re.compile(r"^\s*\d+[\s,]+(.*)$")
-_PAREN_RE = re.compile(r"^(.*?)\s*\((.*)\)\s*$")
+from common.labels import is_bird, read_labels, split_label
+
 _MAX_RESULTS = 100
 
 
@@ -38,25 +37,10 @@ class LabelCatalog:
 
     @classmethod
     def from_file(cls, path: str | Path) -> "LabelCatalog":
-        taxa: list[Taxon] = []
-        for raw_line in Path(path).read_text(encoding="utf-8").splitlines():
-            text = raw_line.strip()
-            if not text:
-                continue
-            indexed = _INDEX_PREFIX_RE.match(text)
-            if indexed:
-                text = indexed.group(1).strip()
-            if not text or "background" in text.casefold():
-                continue
-            parenthesized = _PAREN_RE.match(text)
-            if parenthesized:
-                scientific = parenthesized.group(1).strip() or None
-                common = parenthesized.group(2).strip()
-            else:
-                common, scientific = text, None
-            if common:
-                taxa.append(Taxon(common_name=common, scientific=scientific))
-        return cls(taxa)
+        labels = read_labels(Path(path).read_text(encoding="utf-8"))
+        return cls(
+            [Taxon(*split_label(raw)) for raw in labels.values() if is_bird(raw)]
+        )
 
     def search(self, query: str, limit: int = 20) -> list[Taxon]:
         needle = _normalize(query)

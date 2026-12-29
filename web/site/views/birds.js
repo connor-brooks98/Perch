@@ -1,12 +1,5 @@
-import {birdImage} from "../components.js";
+import {birdImage, element} from "../components.js";
 import {formatDate, formatVisitCount} from "../format.js";
-
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
 function albumCard(album) {
   const link = element("a", "species-card");
@@ -60,5 +53,7 @@ export function renderBirds(outlet, data, actions = {}) {
   for (const album of data.species || []) grid.append(albumCard(album));
   page.append(grid);
   if (!(data.species || []).length) page.append(element("p", "empty-postcard", "No birds match this search yet."));
+  const wasTyping = outlet.contains(document.activeElement) && document.activeElement?.type === "search";
   outlet.replaceChildren(page);
+  if (wasTyping) search.focus();
 }

@@ -22,9 +22,10 @@ def push(message: str, *, title: str | None = None, priority: str = "default",
     """Send a notification. Never raises — monitoring must not crash the app."""
     if not NTFY_URL:
         return
-    headers = {"Priority": priority}
+    headers: dict[str, str | bytes] = {"Priority": priority}
     if title:
-        headers["Title"] = title
+        # HTTP headers default to Latin-1, which has no emoji. ntfy reads UTF-8.
+        headers["Title"] = title.encode("utf-8")
     if tags:
         headers["Tags"] = tags
     try:
@@ -35,7 +36,8 @@ def push(message: str, *, title: str | None = None, priority: str = "default",
 
 
 def heartbeat(service: str, detail: str = "") -> None:
-    push(f"{service} ok {detail}".strip(), title="🐦 feeder heartbeat", tags="green_circle")
+    push(f"{service} ok {detail}".strip(), title="🐦 feeder heartbeat",
+         priority="min", tags="green_circle")
 
 
 def failure(service: str, detail: str) -> None:

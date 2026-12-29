@@ -21,8 +21,8 @@ Perch uses TensorFlow Lite (TFLite), a lightweight local model runtime, for bird
 identification.
 
 ```text
-Blink cloud ──> puller ──> clips volume ──> classifier ──> SQLite + thumbs + JSON ──> web (Caddy) ──> browser
-                (blinkpy)                    (ffmpeg + TFLite)                          (basic_auth)
+Blink cloud ──> puller ──> clips volume ──> classifier ──> SQLite + photos ──> journal (API) ──> web (Caddy) ──> browser
+                (blinkpy)                    (ffmpeg + TFLite)                      (Flask)       (basic_auth)
 ```
 
 ## Prerequisites
@@ -38,7 +38,7 @@ Before setup, make sure you have:
   Raspberry Pi OS Lite 64-bit.
 
 The quick start below assumes you can connect with SSH (Secure Shell) and use
-Docker Compose, the tool that defines and runs Perch's three containers.
+Docker Compose, the tool that defines and runs Perch's four containers.
 
 ## Experienced-user quick start
 
@@ -97,7 +97,7 @@ and Docker Compose. Everyone else should use the
 
 1. `./scripts/verify-install.sh --build` ends with
    `Container privilege, data-directory, and model inference checks passed.`
-2. `docker compose ps` shows `puller`, `classifier`, and `web` running.
+2. `docker compose ps` shows `puller`, `classifier`, `journal`, and `web` running.
 3. `http://<pi-ip>:8080` shows the Perch login page. Replace `<pi-ip>` with the
    Raspberry Pi's local address; do not type the angle brackets.
 4. After login, an empty dashboard is normal until Blink records a new motion clip.
@@ -125,8 +125,9 @@ and Docker Compose. Everyone else should use the
   `docker compose run --rm puller python auth_setup.py`.
 - If detections stop, confirm in the Blink app that the camera is online, its
   batteries are charged, and a new subscribed cloud clip exists.
-- Set `NTFY_URL` in `.env` to receive notifications for new visitors, failed
-  pulls, and expired Blink tokens.
+- Set `NTFY_URL` in `.env` to receive notifications for new visitors and for
+  outages such as an expired Blink session. An outage sends one alert, then one
+  more when Perch recovers.
 
 Classification work is claimed as `processing`. A restart returns interrupted
 work to the queue; ordinary failures retry with backoff before becoming terminal
@@ -236,17 +237,18 @@ authentication.
 | `puller/` | `blinkpy` clip fetcher and one-time `auth_setup.py`. |
 | `classifier/` | FFmpeg frame extraction and local model inference (`classify.py`, `watcher.py`). |
 | `classifier/model/` | Verified model bundle and its model-specific README. |
-| `common/` | Shared SQLite schema, helpers, and ntfy notifier. |
+| `journal/` | Private API for visits, species, corrections, and cached species information. |
+| `common/` | Shared SQLite schema, helpers, label parsing, and ntfy notifier. |
 | `web/` | Caddy configuration and the static field-log dashboard. |
 | `scripts/backup-db.sh` | SQLite backup helper. |
 | `scripts/download-model.sh` | Transactional model-bundle downloader and verifier. |
 | `scripts/prepare-data.sh` | Creates writable host data directories before the first container starts. |
 | `scripts/verify-install.sh` | Installation, container, and inference preflight. |
-| `docker-compose.yml` | The `puller`, `classifier`, and `web` services. |
+| `docker-compose.yml` | The `puller`, `classifier`, `journal`, and `web` services. |
 | `docker-compose.cloudflare.yml` | Optional Cloudflare Tunnel overlay. |
 
 The classifier replaces a cloud-AI call with a local inference pipeline. The
-dashboard is a static HTML/CSS/JavaScript export served by Caddy.
+website is static HTML/CSS/JavaScript served by Caddy, reading from the journal API.
 
 ## Model policy and known limitations
 

@@ -12,10 +12,8 @@ from pathlib import Path
 from queue import Full, Queue
 from typing import Callable
 
-import requests
-
 from common import db
-from journal.providers import ProviderClient, ProviderFailure
+from journal.providers import ProviderClient, ProviderFailure, failure_category
 
 
 FRESH_FOR = timedelta(days=90)
@@ -28,9 +26,6 @@ RETRY_DELAYS = {
 }
 _SENTINEL = object()
 log = logging.getLogger("journal.enrichment")
-
-
-EnrichmentFailure = ProviderFailure
 
 
 @dataclass(frozen=True)
@@ -51,9 +46,7 @@ class EnrichmentService:
     ) -> None:
         self.db_path = Path(db_path)
         self.image_dir = Path(image_dir)
-        self.provider = (
-            provider if provider is not None else ProviderClient(raise_failures=True)
-        )
+        self.provider = provider if provider is not None else ProviderClient()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._queue: Queue[_Job | object] = Queue(maxsize=100)
         self._queued_keys: set[str] = set()
@@ -196,14 +189,12 @@ class EnrichmentService:
         try:
             match = self.provider.match_species(job.scientific_name)
             if match is None:
-                raise EnrichmentFailure("not_found")
+                raise ProviderFailure("not_found")
 
             introduction = None
             wikipedia_url = None
             if match.wikipedia_url:
                 summary = self.provider.fetch_summary(match.wikipedia_url)
-                if summary is None:
-                    raise EnrichmentFailure("malformed")
                 introduction = summary.extract
                 wikipedia_url = summary.page_url
 
@@ -216,8 +207,6 @@ class EnrichmentService:
                 image = self.provider.download_reference_image(
                     match.photo, self.image_dir / filename
                 )
-                if image is None:
-                    raise EnrichmentFailure("malformed")
                 reference_image = filename
                 image_source_url = image.source_url
                 image_creator = image.creator
@@ -234,10 +223,8 @@ class EnrichmentService:
                 image_creator=image_creator,
                 image_license=image_license,
             )
-        except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
-            category = self._failure_category(exc)
+        except Exception as exc:
+            category = failure_category(exc)
             self._store_failure(job.species_key, category)
             log.warning(
                 "species_enrichment_failure category=%s species_key=%s",
@@ -298,23 +285,6 @@ class EnrichmentService:
                 )
         finally:
             conn.close()
-
-    @staticmethod
-    def _failure_category(exc: BaseException) -> str:
-        if isinstance(exc, ProviderFailure):
-            return exc.category
-        if isinstance(exc, (requests.Timeout, TimeoutError)):
-            return "timeout"
-        if isinstance(exc, requests.HTTPError):
-            status = exc.response.status_code if exc.response is not None else None
-            if status == 429:
-                return "throttled"
-            if status == 404:
-                return "not_found"
-            return "unavailable"
-        if isinstance(exc, (ValueError, TypeError, UnicodeError)):
-            return "malformed"
-        return "unavailable"
 
     def _now(self) -> datetime:
         value = self._clock()

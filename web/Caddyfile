@@ -22,11 +22,12 @@
 		reverse_proxy journal:8000
 	}
 
-	# Dynamic content the classifier writes lives on the /data volume.
-	@dynamic path /thumbs/* /images/* /enrichment/* /data/*
-	handle @dynamic {
+	# Photos live on the /data volume. Phones may keep a private copy for a week,
+	# so scrolling does not download the same picture from the Pi again.
+	@photos path /thumbs/* /images/* /enrichment/*
+	handle @photos {
 		root * /data/web
-		header Cache-Control "no-store"
+		header Cache-Control "private, max-age=604800"
 		file_server
 	}
 

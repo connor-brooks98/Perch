@@ -93,16 +93,16 @@ class JournalInstallationContractTests(unittest.TestCase):
 
     def test_caddy_serves_authenticated_enrichment_images_from_data(self) -> None:
         caddy = read("web/Caddyfile")
-        dynamic_matcher = "@dynamic path /thumbs/* /images/* /enrichment/* /data/*"
-        self.assertIn(dynamic_matcher, caddy)
+        photo_matcher = "@photos path /thumbs/* /images/* /enrichment/*"
+        self.assertIn(photo_matcher, caddy)
         self.assertIn("root * /data/web", caddy)
-        self.assertLess(caddy.index("basic_auth"), caddy.index(dynamic_matcher))
-        dynamic_handler = caddy[
-            caddy.index("handle @dynamic {") : caddy.index(
-                "\n\t}", caddy.index("handle @dynamic {")
+        self.assertLess(caddy.index("basic_auth"), caddy.index(photo_matcher))
+        photo_handler = caddy[
+            caddy.index("handle @photos {") : caddy.index(
+                "\n\t}", caddy.index("handle @photos {")
             )
         ]
-        self.assertIn('header Cache-Control "no-store"', dynamic_handler)
+        self.assertIn('header Cache-Control "private, max-age=604800"', photo_handler)
 
     def test_caddy_enforces_self_hosted_browser_network_policy(self) -> None:
         caddy = read("web/Caddyfile")
